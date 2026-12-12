@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VietSchool Helper
 // @namespace    https://truonghocviet.vn/
-// @version      1.2.0
+// @version      1.4.0
 // @description  Sakura Edition cho VietSchool (tracnghiem*.truonghocviet.vn): tự chọn đáp án đã nhớ, giải cả đề bằng Gemini AI, tự luận, tự chuyển câu, xuất/nhập .txt, đồng bộ GitHub.
 // @match        https://truonghocviet.vn/*
 // @match        https://*.truonghocviet.vn/*
@@ -41,7 +41,7 @@
 
   // ---------- Cấu hình (lưu lại) ----------
   const DEF_MODEL = 'gemini-3.5-flash-lite';
-  const cfg = Object.assign({ run: true, sel: true, next: true, submit: false, delay: 150, unk: 'wait', gkey: '', gsave: false, gmodel: DEF_MODEL, min: null, x: null, y: null }, loadKey(CFG_KEY) || {});
+  const cfg = Object.assign({ run: true, sel: true, next: true, submit: false, delay: 150, unk: 'ai', gkey: '', gsave: false, gmodel: DEF_MODEL, min: null, x: null, y: null }, loadKey(CFG_KEY) || {});
   let sessionGKey = cfg.gsave ? (cfg.gkey || '') : '';
   delete cfg.code;
   const saveCfg = () => {
@@ -422,7 +422,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
     <div id="vs11-head" title="Kéo để di chuyển">
       <div class="vs11-logo">
         <div class="vs11-mascot">${MASCOT}</div>
-        <div class="vs11-ttl"><div class="vs11-title">HuyDz · VS</div><div class="vs11-sub"><span class="vs11-dot"></span>v1.2 · 桜 VIETSCHOOL</div></div>
+        <div class="vs11-ttl"><div class="vs11-title">HuyDz · VS</div><div class="vs11-sub"><span class="vs11-dot"></span>v1.4 · 桜 VIETSCHOOL</div></div>
       </div>
       <div class="vs11-hbtns">
         <button id="vs11-run" class="vs11-runbtn" type="button"></button>
@@ -991,14 +991,34 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
     const zone = document.getElementById('divCauHoiDapAnZone');
     if (!zone || !visible(zone)) return null;
     const qEl = zone.querySelector('[id^="div-noidungcauhoi-"], .tv-cauhoi');
-    const daBox = zone.querySelector('[id^="div-dapan-"]');
-    if (!qEl || !daBox || !visible(daBox)) return null;
+    if (!qEl || !visible(qEl)) return null;
 
     const qImgs = realImgs(qEl);
     if (!imgsReady(qImgs)) return null;
 
+    const idQ = (qEl.id || '').match(/(\d+)$/);
+    const rawQ = flat(qEl.textContent);
+    const mq = rawQ.match(/^Câu\s*(\d+)/i);
+    const qno = (idQ && idQ[1]) || (mq && mq[1]) || '';
+    const qText = rawQ.replace(/^\s*Câu\s*\d+\s*:\s*/i, '').trim();
+    const q = (qText + imgTag(qImgs)).trim();
+    const qImgUrls = qImgs.map(im => im.currentSrc || im.getAttribute('src')).filter(Boolean);
+    const base = { q, qText, qno, stt: qno, zone, qEl, qImgUrls };
+
+    // Câu "trắc nghiệm nhập số" (TNNS): không render .tv-dapan, chỉ có ô #txtTNNS
+    const tnInput = zone.querySelector('#txtTNNS');
+    if (tnInput && visible(tnInput)) {
+      return Object.assign(base, {
+        loai: 'TNNS', els: {}, clickEls: {}, inputs: {}, texts: {}, optImgs: {},
+        tnInput, tnBtn: zone.querySelector('#btnChapNhanTNNS')
+      });
+    }
+
+    const daBox = zone.querySelector('[id^="div-dapan-"]');
+    if (!daBox || !visible(daBox)) return null;
+
     const items = [...daBox.querySelectorAll('.tv-dapan')].filter(visible);
-    if (items.length < 2) return null;
+    if (!items.length) return null;
 
     const els = {}, clickEls = {}, inputs = {}, texts = {}, optImgs = {};
     for (let i = 0; i < items.length; i++) {
@@ -1022,14 +1042,171 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
     }
     if (Object.keys(els).length < 2) return null;
 
-    const idQ = (qEl.id || '').match(/(\d+)$/);
-    const rawQ = flat(qEl.textContent);
-    const mq = rawQ.match(/^Câu\s*(\d+)/i);
-    const qno = (idQ && idQ[1]) || (mq && mq[1]) || '';
-    const qText = rawQ.replace(/^\s*Câu\s*\d+\s*:\s*/i, '').trim();
-    const q = (qText + imgTag(qImgs)).trim();
-    const qImgUrls = qImgs.map(im => im.currentSrc || im.getAttribute('src')).filter(Boolean);
-    return { q, qText, qno, els, clickEls, inputs, texts, qImgUrls, optImgs };
+    const hasCb = Object.keys(inputs).some(L => inputs[L] && inputs[L].type === 'checkbox');
+    return Object.assign(base, {
+      loai: loaiFromDom(zone, hasCb),
+      els, clickEls, inputs, texts, optImgs
+    });
+  }
+
+  // VietSchool render 5 loại câu: TL (tự luận), TNNS (nhập số), TN2, TN4, TNDS (4 ý Đúng/Sai)
+  function loaiFromDom(zone, hasCb) {
+    const tip = zone.querySelector('#txtLoaiCauHoiTN');
+    const t = tip ? flat(tip.textContent).toLowerCase() : '';
+    if (/nhập số|nhap so|tra loi ngan|trả lời ngắn/.test(t)) return 'TNNS';
+    if (/đúng sai|dung sai|4 ý|4 y /.test(t)) return 'TNDS';
+    if (/2 đáp án|2 dap an/.test(t)) return 'TN2';
+    if (/4 đáp án|4 dap an/.test(t)) return 'TN4';
+    return hasCb ? 'TNDS' : 'TN4';
+  }
+  const loaiText = L => L === 'TNDS' ? 'đúng/sai 4 ý' : L === 'TNNS' ? 'trả lời số'
+    : L === 'TN2' ? '2 đáp án' : '4 đáp án';
+
+  // ---------- Ghi lựa chọn vào trang (ưu tiên API thật của VietSchool) ----------
+  const ANS_TNDS = '[TNDS] ';
+  const ANS_TNNS = '[TNNS] ';
+  function vsApi() {
+    try { return pageWin.classttn && pageWin.classttn.BaiLamSelected ? pageWin.classttn : null; } catch (e) { return null; }
+  }
+  function pickOption(snap, L) {
+    const api = vsApi();
+    if (api && typeof api.updateBailam === 'function') {
+      try { api.updateBailam(L); return true; } catch (e) {}
+    }
+    const el = snap.clickEls[L] || snap.els[L];
+    if (el) tap(el);
+    const inp = snap.inputs[L];
+    if (inp && !inp.checked && inp.type !== 'checkbox') tap(inp);
+    return true;
+  }
+  const optionChecked = (snap, L) => {
+    const inp = snap.inputs[L];
+    return !!(inp && inp.checked);
+  };
+  function fillTnns(snap, val) {
+    const inp = snap.tnInput;
+    if (!inp) return false;
+    inp.value = String(val);
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+    if (snap.tnBtn) tap(snap.tnBtn);
+    return true;
+  }
+  function applyDs(snap, on) {
+    let changed = false;
+    Object.keys(snap.els).forEach(L => {
+      const want = on.indexOf(L) >= 0;
+      if (optionChecked(snap, L) !== want) { pickOption(snap, L); changed = true; }
+    });
+    return changed;
+  }
+  function applyTarget(snap, t) {
+    if (t.kind === 'num') return fillTnns(snap, t.val);
+    if (t.kind === 'ds') return applyDs(snap, t.on);
+    return pickOption(snap, t.letter);
+  }
+  function isApplied(snap, t) {
+    if (t.kind === 'num') {
+      const v = snap.tnInput ? String(snap.tnInput.value).trim() : '';
+      return !!v && v === String(t.val);
+    }
+    if (t.kind === 'ds') return Object.keys(snap.els).every(L => optionChecked(snap, L) === (t.on.indexOf(L) >= 0));
+    return optionChecked(snap, t.letter);
+  }
+  function tndsPayload(snap, on) {
+    return ANS_TNDS + Object.keys(snap.els)
+      .map(L => norm2(snap.texts[L]) + '=' + (on.indexOf(L) >= 0 ? 'D' : 'S')).join('~~');
+  }
+  // Nhận cả 2 dạng đã lưu: "DSDS" (theo thứ tự hiển thị) hoặc "textA=D~~textB=S~~..."
+  function tndsLetters(snap, payload) {
+    const Ls = Object.keys(snap.els);
+    const raw = String(payload || '').trim().toUpperCase();
+    if (!raw || !Ls.length) return null;
+    if (/^[DS]+$/.test(raw) && raw.length === Ls.length) return Ls.filter((L, i) => raw[i] === 'D');
+    const pair = {};
+    raw.split('~~').forEach(seg => {
+      const i = seg.lastIndexOf('=');
+      if (i > 0) pair[norm2(seg.slice(0, i))] = (seg.slice(i + 1).trim()[0] || '').toUpperCase();
+    });
+    let hit = 0, out = [];
+    Ls.forEach(L => {
+      const v = pair[norm2(snap.texts[L])];
+      if (v === 'D' || v === 'S') hit++;
+      if (v === 'D') out.push(L);
+    });
+    return hit ? out : null;
+  }
+  function resolveCorrect(snap, correct) {
+    const c = String(correct || '');
+    if (!c) return null;
+    if (c.indexOf(ANS_TNDS) === 0) {
+      const on = tndsLetters(snap, c.slice(ANS_TNDS.length));
+      return on ? { kind: 'ds', on } : null;
+    }
+    if (c.indexOf(ANS_TNNS) === 0) {
+      const v = c.slice(ANS_TNNS.length).trim();
+      return v ? { kind: 'num', val: v } : null;
+    }
+    if (c.indexOf(ES_TAG) === 0) return null;
+    if (!snap.loai || snap.loai === 'TNNS') return null;
+    if (snap.loai === 'TNDS') {
+      const on = tndsLetters(snap, c);
+      return on ? { kind: 'ds', on } : null;
+    }
+    const L = matchLetter(snap.texts, c);
+    return L ? { kind: 'letter', letter: L } : null;
+  }
+  function targetFromCache(snap, cached) {
+    if (!cached || cached.status !== 'done') return null;
+    if (cached.kind === 'ds') {
+      const on = tndsLetters(snap, cached.ds || '');
+      return on ? { kind: 'ds', on } : null;
+    }
+    if (cached.kind === 'num') {
+      const v = String(cached.num || '').trim();
+      return v ? { kind: 'num', val: v } : null;
+    }
+    if (cached.kind === 'letter' && snap.els[cached.letter]) return { kind: 'letter', letter: cached.letter };
+    return null;
+  }
+  function rememberAi(snap, t) {
+    let correct = '';
+    if (t.kind === 'ds') correct = tndsPayload(snap, t.on);
+    else if (t.kind === 'num') correct = ANS_TNNS + t.val;
+    else correct = snap.texts[t.letter] || '';
+    if (!correct) return;
+    const rec = { q: snap.q, correct };
+    aiBank[norm(snap.q)] = rec;
+    aiBank2[norm2(snap.q)] = rec;
+  }
+  function describeTarget(snap, t, src) {
+    const pre = src === 'ai' || src === 'ai-manual' ? 'Gemini: ' : src === 'guess' ? 'đoán: ' : 'sổ: ';
+    if (t.kind === 'ds') return pre + Object.keys(snap.els).map(L => L + (t.on.indexOf(L) >= 0 ? ' Đ' : ' S')).join(' · ');
+    if (t.kind === 'num') return pre + t.val;
+    return pre + t.letter;
+  }
+  function markTarget(snap, t, ai) {
+    const col = ai ? '#9c86f5' : '#10B981', bg = ai ? 'rgba(156,134,245,.14)' : 'rgba(16,185,129,.12)';
+    if (t.kind === 'num') { if (snap.tnInput) snap.tnInput.style.outline = '3px solid ' + col; return; }
+    if (t.kind === 'ds') { t.on.forEach(L => snap.els[L] && markOption(snap.els[L], col, bg)); return; }
+    if (snap.els[t.letter]) markOption(snap.els[t.letter], col, bg);
+  }
+  function setEssay(es, text) {
+    const api = vsApi();
+    if (api && typeof api.setBaiLam_TuLuan === 'function') {
+      try { api.setBaiLam_TuLuan(text); if (es.ed) es.ed.style.outline = ''; return; } catch (e) {}
+    }
+    const ed = es.ed;
+    if (!ed) return;
+    if ('value' in ed) {
+      ed.value = text;
+      ed.dispatchEvent(new Event('input', { bubbles: true }));
+      ed.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      ed.textContent = text;
+      ed.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    ed.style.outline = '';
   }
 
   // ---------- Gemini AI (tùy chọn khi câu chưa có trong sổ) ----------
@@ -1135,16 +1312,99 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
     }
     return { list: models };
   }
-  async function callGeminiOnce(apiKey, model, parts) {
+  async function callGeminiOnce(apiKey, model, parts, genCfg) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     return httpReq({
       method: 'POST',
       url,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1 } })
+      body: JSON.stringify({ contents: [{ parts }], generationConfig: Object.assign({ temperature: 0.1 }, genCfg || {}) })
     });
   }
-  async function askGemini(key, promptText, imgUrls, expectJson, manualAsk) {
+  // Schema ép cứng đầu ra: model bắt buộc trả đúng field + đúng enum, không viết lan man được
+  function schemaFor(mode) {
+    if (mode === 'ds') {
+      const one = { type: 'string', enum: ['D', 'S'] };
+      return {
+        type: 'object',
+        properties: {
+          a: Object.assign({ description: 'Ý A đúng hay sai' }, one),
+          b: Object.assign({ description: 'Ý B đúng hay sai' }, one),
+          c: Object.assign({ description: 'Ý C đúng hay sai' }, one),
+          d: Object.assign({ description: 'Ý D đúng hay sai' }, one),
+          reason: { type: 'string', description: 'giải thích ngắn dưới 15 từ' }
+        },
+        required: ['a', 'b', 'c', 'd'],
+        propertyOrdering: ['a', 'b', 'c', 'd', 'reason']
+      };
+    }
+    if (mode === 'num') {
+      return {
+        type: 'object',
+        properties: {
+          answer: { type: 'string', description: 'chỉ gồm chữ số, dấu trừ và dấu chấm; tối đa 4 ký tự' },
+          reason: { type: 'string', description: 'giải thích ngắn dưới 20 từ' }
+        },
+        required: ['answer'],
+        propertyOrdering: ['answer', 'reason']
+      };
+    }
+    if (mode === 'letter') {
+      return {
+        type: 'object',
+        properties: {
+          answer: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E', 'F'] },
+          reason: { type: 'string', description: 'giải thích ngắn dưới 12 từ' }
+        },
+        required: ['answer'],
+        propertyOrdering: ['answer', 'reason']
+      };
+    }
+    if (mode === 'map') {
+      return {
+        type: 'object',
+        properties: {
+          answers: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                n: { type: 'integer' },
+                ans: { type: 'string', enum: ['A', 'B', 'C', 'D'] }
+              },
+              required: ['n', 'ans'],
+              propertyOrdering: ['n', 'ans']
+            }
+          }
+        },
+        required: ['answers']
+      };
+    }
+    return null;
+  }
+  function genCfgFor(mode, noSchema) {
+    const g = { temperature: 0, topP: 0.05, topK: 1, maxOutputTokens: 1024 };
+    if (!noSchema && mode && mode !== 'text') {
+      const s = schemaFor(mode);
+      if (s) { g.responseMimeType = 'application/json'; g.responseSchema = s; }
+    }
+    return g;
+  }
+  // Gọi Gemini có schema; nếu model cũ không nhận schema (HTTP 400) thì tự lùi về JSON thường
+  const schemaBroken = {};
+  async function callGeminiSmart(apiKey, model, parts, mode) {
+    const wantSchema = !schemaBroken[model] && !!mode && mode !== 'text';
+    let r = await callGeminiOnce(apiKey, model, parts, genCfgFor(mode, !wantSchema));
+    if (!r.ok && r.status === 400 && wantSchema) {
+      console.warn('[Gemini] model không nhận responseSchema, thử lại không schema');
+      const r2 = await callGeminiOnce(apiKey, model, parts, genCfgFor(mode, true));
+      if (r2.ok) schemaBroken[model] = true;
+      r = r2;
+    }
+    return r;
+  }
+  // mode: 'letter' (A/B/C/D) | 'ds' (D/S cho 4 ý đúng-sai) | 'num' (trả lời số) | 'text' (tự luận)
+  async function askGemini(key, promptText, imgUrls, mode, manualAsk) {
     const apiKey = (sessionGKey || '').trim();
     if (!apiKey) {
       aiCache[key] = { status: 'err', err: 'chưa dán Gemini API Key vào menu', manual: !!manualAsk };
@@ -1160,7 +1420,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
     }
     parts.push({ text: promptText });
     let model = (cfg.gmodel || DEF_MODEL).trim().replace(/^models\//i, '');
-    let r = await callGeminiOnce(apiKey, model, parts);
+    let r = await callGeminiSmart(apiKey, model, parts, mode);
     // Nếu model quá tải (503/429) hoặc không thấy (404) -> tự thử model dự phòng khác trong danh sách
     if (r.status === 404 || r.status === 503 || r.status === 429) {
       if (!cachedModels.length || r.status === 404) await fetchGeminiModels(apiKey, r.status === 404);
@@ -1168,7 +1428,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
       const alts = [...cachedModels, DEF_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash'].filter(m => m && !tried.has(m));
       for (const alt of alts.slice(0, 2)) {
         tried.add(alt);
-        const r2 = await callGeminiOnce(apiKey, alt, parts);
+        const r2 = await callGeminiSmart(apiKey, alt, parts, mode);
         if (r2.ok) { model = alt; r = r2; break; }
         if (r2.status !== 404 && r2.status !== 503 && r2.status !== 429) { model = alt; r = r2; break; }
       }
@@ -1198,42 +1458,212 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
       holdUntil = 0; tick();
       return;
     }
-    if (!expectJson) {
-      aiCache[key] = { status: 'done', text: out, manual: !!manualAsk };
-      holdUntil = 0; tick();
+    const manual = !!manualAsk;
+    const doneOk = obj => { aiCache[key] = Object.assign({ status: 'done', manual }, obj); holdUntil = 0; tick(); };
+    const doneErr = msg => { aiCache[key] = { status: 'err', err: msg, manual }; holdUntil = 0; tick(); };
+    if (!mode || mode === 'text') { doneOk({ text: out }); return; }
+
+    const parsed = parseAiAnswer(mode, out);
+    if (parsed.err) {
+      // Cứu 1 lần: gửi lại prompt siết định dạng cho câu Đúng/Sai & nhập số
+      if (mode === 'ds' || mode === 'num') {
+        const strict = promptText + (mode === 'ds'
+          ? '\n\nCHỈ TRẢ VỀ ĐÚNG 1 DÒNG JSON: {"answers":"DSDS"} — 4 ký tự D hoặc S, không chữ, không khoảng trắng.'
+          : '\n\nCHỈ TRẢ VỀ ĐÚNG 1 DÒNG JSON: {"answer":"7.25"} — chỉ là số, không đơn vị.');
+        const parts2 = parts.map(p => (p && typeof p.text === 'string') ? { text: strict } : p);
+        const r2 = await callGeminiSmart(apiKey, model, parts2, mode);
+        if (r2.ok) {
+          let out2 = '';
+          try {
+            const j2 = JSON.parse(r2.text);
+            out2 = (j2.candidates && j2.candidates[0] && j2.candidates[0].content && j2.candidates[0].content.parts || [])
+              .map(p => p.text || '').join('\n').trim();
+          } catch (e) {}
+          if (out2) {
+            console.log('[Gemini retry]', model, '→', out2);
+            const p2 = parseAiAnswer(mode, out2);
+            if (!p2.err) { doneOk(p2); return; }
+          }
+        }
+      }
+      doneErr(parsed.err);
       return;
     }
-    let letter = '', reason = '';
+    doneOk(parsed);
+  }
+  // ---------- Đọc "4 ý Đúng/Sai" từ mọi kiểu trả lời của AI ----------
+  function dsToken(v) {
+    if (v == null) return '';
+    let s = String(v).trim().toLowerCase();
+    if (!s) return '';
+    s = s.replace(/^[\s"'(\[]+|[\s"')\].,;]+$/g, '');
+    if (!s) return '';
+    if (/^(?:đúng|dung|true|t|1|yes|y|đ|d|✔|✓)$/.test(s)) return 'D';
+    if (/^(?:sai|false|f|0|no|n|s|✘|✗|x)$/.test(s)) return 'S';
+    if (/đúng|true|correct/.test(s)) return 'D';
+    if (/sai|false|wrong|incorrect/.test(s)) return 'S';
+    return '';
+  }
+  function dsSeq(v, depth) {
+    depth = depth || 0;
+    if (v == null || depth > 4) return '';
+    if (typeof v === 'string') {
+      const s = v.trim();
+      if (!s) return '';
+      const compact = s.toUpperCase().replace(/Đ/g, 'D').replace(/[^DS]/g, '');
+      if (compact.length === 4 && /^[\sDSĐđs,;|/.\-]*$/.test(s)) return compact;
+      const toks = s.split(/[\s,;|/]+/).map(dsToken).filter(Boolean);
+      if (toks.length === 4) return toks.join('');
+      const kw = s.match(/đúng|sai|true|false/gi) || [];
+      if (kw.length === 4) {
+        const r = kw.map(dsToken).join('');
+        if (r.length === 4) return r;
+      }
+      return '';
+    }
+    if (Array.isArray(v)) {
+      if (v.length !== 4) return '';
+      const r = v.map(x => {
+        if (x && typeof x === 'object') {
+          for (const k of ['value', 'text', 'answer', 'noidung', 'result', 'dapAn', 'y']) {
+            if (x[k] != null) return dsToken(x[k]);
+          }
+          const vals = Object.values(x);
+          return vals.length === 1 ? dsToken(vals[0]) : '';
+        }
+        return dsToken(x);
+      });
+      return r.every(Boolean) ? r.join('') : '';
+    }
+    if (typeof v === 'object') {
+      const up = {};
+      Object.keys(v).forEach(k => { up[String(k).trim().toUpperCase()] = v[k]; });
+      if (['A', 'B', 'C', 'D'].every(L => up[L] != null)) {
+        const r = ['A', 'B', 'C', 'D'].map(L => {
+          const x = up[L];
+          if (x && typeof x === 'object') {
+            for (const k of ['value', 'text', 'answer', 'noidung', 'result']) if (x[k] != null) return dsToken(x[k]);
+            return '';
+          }
+          return dsToken(x);
+        });
+        if (r.every(Boolean)) return r.join('');
+      }
+      for (const val of Object.values(v)) {
+        const r = dsSeq(val, depth + 1);
+        if (r) return r;
+      }
+    }
+    return '';
+  }
+  function dsFromText(txt) {
+    const t = String(txt || '');
+    const map = {};
+    const re = /(?:^|[\s,;(\[>|])([ABCD])\s*(?:[:.)\-–—=]|\||\b)\s*([^\n\r,;|]+)/gi;
+    let m;
+    while ((m = re.exec(t)) !== null) {
+      const L = m[1].toUpperCase();
+      if (map[L]) continue;
+      const v = dsToken(m[2]);
+      if (v) map[L] = v;
+    }
+    if (['A', 'B', 'C', 'D'].every(L => map[L])) return ['A', 'B', 'C', 'D'].map(L => map[L]).join('');
+    const toks = t.match(/đúng|sai|true|false|correct|wrong/gi) || [];
+    if (toks.length === 4) {
+      const s = toks.map(dsToken).join('');
+      if (s.length === 4) return s;
+    }
+    const compact = t.toUpperCase().replace(/Đ/g, 'D').replace(/[^DS]/g, '');
+    if (compact.length === 4) return compact;
+    return '';
+  }
+  function extractDs(obj, out) {
+    if (obj) {
+      // 1) Dạng schema ép cứng: {"a":"D","b":"S","c":"D","d":"S"}
+      const up = {};
+      Object.keys(obj).forEach(k => { up[String(k).trim().toUpperCase()] = obj[k]; });
+      if (['A', 'B', 'C', 'D'].every(L => up[L] != null)) {
+        const seq = ['A', 'B', 'C', 'D'].map(L => dsToken(up[L])).join('');
+        if (seq.length === 4) return seq;
+      }
+      for (const k of ['answers', 'answer', 'dapAn', 'dapan', 'ketQua', 'result', 'value']) {
+        if (obj[k] !== undefined) { const r = dsSeq(obj[k], 0); if (r) return r; }
+      }
+      for (const v of Object.values(obj)) { const r = dsSeq(v, 0); if (r) return r; }
+      const r3 = dsSeq(obj, 0);
+      if (r3) return r3;
+    }
+    return dsFromText(out);
+  }
+  function parseAiAnswer(mode, out) {
+    let obj = null;
     try {
       const cleaned = out.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
       const jm = cleaned.match(/\{[\s\S]*\}/);
-      const obj = JSON.parse(jm ? jm[0] : cleaned);
+      obj = JSON.parse(jm ? jm[0] : cleaned);
+    } catch (e) {}
+    const reason = obj ? flat(obj.reason || obj.giaiThich || '') : '';
+
+    if (mode === 'ds') {
+      const ds = extractDs(obj, out);
+      return ds ? { kind: 'ds', ds, reason }
+        : { err: 'Gemini trả lời không đúng dạng 4 ý Đ/S — bấm "Hỏi Gemini câu hiện tại" để thử lại' };
+    }
+
+    if (mode === 'num') {
+      let num = '';
+      if (obj) {
+        const v = obj.answer != null ? obj.answer : (obj.dapAn != null ? obj.dapAn : obj.value);
+        if (v != null) num = String(v).trim();
+      }
+      num = num.replace(',', '.');
+      if (!num) {
+        const m = out.replace(',', '.').match(/-?\d+(?:\.\d+)?/);
+        if (m) num = m[0];
+      }
+      num = num.replace(/[^\d.\-]/g, '').slice(0, 4);
+      return num && /^-?\d*\.?\d+$/.test(num) ? { kind: 'num', num, reason } : { err: 'không đọc được đáp án số từ Gemini' };
+    }
+
+    let letter = '';
+    if (obj) {
       const am = String(obj.answer || obj.dapAn || '').toUpperCase().match(/\b([A-F])\b/);
       letter = am ? am[1] : '';
-      reason = flat(obj.reason || '');
-    } catch (e) {}
+    }
     if (!letter) {
       const m = out.match(/"answer"\s*:\s*"[^"]*?\b([A-F])\b/i)
         || out.match(/(?:đáp án|chọn|answer)\s*[:\-]?\s*\*{0,2}([A-F])\b/i)
         || out.match(/^\s*\*{0,2}([A-F])\b/im);
       if (m) letter = m[1].toUpperCase();
     }
-    if (!/^[A-F]$/.test(letter)) {
-      aiCache[key] = { status: 'err', err: 'không đọc được đáp án từ Gemini', manual: !!manualAsk };
-      holdUntil = 0; tick();
-      return;
-    }
-    aiCache[key] = { status: 'done', letter, reason, manual: !!manualAsk };
-    holdUntil = 0;
-    tick();
+    return /^[A-F]$/.test(letter) ? { kind: 'letter', letter, reason } : { err: 'không đọc được đáp án từ Gemini' };
   }
   function triggerGeminiMcq(snap, key, force) {
     if (force) delete aiCache[key];
-    const opts = Object.keys(snap.texts).map(L => `${L}. ${snap.texts[L]}`).join('\n');
     const imgs = [...(snap.qImgUrls || [])];
     Object.keys(snap.optImgs || {}).forEach(L => imgs.push(...snap.optImgs[L]));
-    const prompt = `Chọn 1 đáp án đúng nhất cho câu trắc nghiệm sau. Trả về đúng JSON dạng {"answer":"A","reason":"giải thích ngắn dưới 12 từ"} (answer chỉ là 1 chữ cái in hoa).\n\nCâu hỏi: ${snap.qText || '(xem ảnh)'}\n${opts}`;
-    askGemini(key, prompt, imgs, true, !!force);
+    askGemini(key, promptFor(snap), imgs, modeFor(snap), !!force);
+  }
+  function modeFor(snap) {
+    return snap.loai === 'TNDS' ? 'ds' : snap.loai === 'TNNS' ? 'num' : 'letter';
+  }
+  function promptFor(snap) {
+    const q = snap.qText || '(xem ảnh)';
+    const opts = Object.keys(snap.texts || {}).map(L => `${L}. ${snap.texts[L]}`).join('\n');
+    if (snap.loai === 'TNDS') {
+      return `Đây là câu hỏi gồm 4 ý A, B, C, D — mỗi ý ĐÚNG hoặc SAI.\n`
+        + `Trả về DUY NHẤT 1 JSON: {"answers":"DSDS","reason":"ngắn dưới 15 từ"}\n`
+        + `- answers LUÔN có đúng 4 ký tự, CHỈ gồm chữ D và S, theo đúng thứ tự A,B,C,D (D = Đúng, S = Sai).\n`
+        + `- TUYỆT ĐỐI không viết chữ "Đúng"/"Sai", không thêm khoảng trắng hay dấu phẩy trong answers.\n\n`
+        + `Câu hỏi: ${q}\n${opts}`;
+    }
+    if (snap.loai === 'TNNS') {
+      return `Câu hỏi trả lời ngắn, đáp án là 1 số (tối đa 4 ký tự gồm dấu trừ và dấu chấm).\n`
+        + `Trả về DUY NHẤT 1 JSON: {"answer":"12.5","reason":"ngắn dưới 20 từ"} — answer chỉ là số, không đơn vị.\n\n`
+        + `Câu hỏi: ${q}`;
+    }
+    return `Chọn 1 đáp án đúng nhất cho câu trắc nghiệm sau. Trả về DUY NHẤT 1 JSON dạng {"answer":"A","reason":"giải thích ngắn dưới 12 từ"} (answer chỉ là 1 chữ cái in hoa).\n\n`
+      + `Câu hỏi: ${q}\n${opts}`;
   }
   $('ai1').onclick = () => {
     const es = essayCommon();
@@ -1242,7 +1672,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
       delete aiCache[key];
       st = { key, fills: 0, selAt: 0, saved: 0, nextTries: 0, nextAt: 0 };
       say('đang hỏi Gemini câu tự luận ' + (es.qno || 'hiện tại') + '…');
-      askGemini(key, `Trả lời ngắn gọn, đúng trọng tâm bằng tiếng Việt cho câu tự luận sau:\n\n${es.qText}`, es.qImgUrls || [], false, true);
+      askGemini(key, `Trả lời ngắn gọn, đúng trọng tâm bằng tiếng Việt cho câu tự luận sau:\n\n${es.qText}`, es.qImgUrls || [], 'text', true);
       return;
     }
     const snap = snapshot();
@@ -1310,7 +1740,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
       });
       if (Object.keys(opts).length < 2) continue;
       const qno = String(o.STTBaiLam || (o.BaiLam && o.BaiLam.cau) || (i + 1));
-      out.push({ qno, qText: qi.text, hasImg: qi.hasImg || optImg, opts });
+      out.push({ qno, qText: qi.text, loai: o.LoaiCauHoi || 'TN4', hasImg: qi.hasImg || optImg, opts });
     }
     return out;
   }
@@ -1335,7 +1765,10 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
         const opts = {};
         Object.keys(s.texts).forEach(L => { opts[L] = s.texts[L]; });
         const hasOptImg = Object.values(s.optImgs || {}).some(arr => arr.length > 0);
-        out.push({ qno: s.qno, qText: s.qText, hasImg: (s.qImgUrls && s.qImgUrls.length > 0) || hasOptImg, opts });
+        out.push({
+          qno: s.qno, qText: s.qText, loai: s.loai || 'TN4',
+          hasImg: (s.qImgUrls && s.qImgUrls.length > 0) || hasOptImg, opts
+        });
       }
       if (i % 10 === 9) { holdUntil = 0; stt(`đang quét đề: ${i + 1}/${links.length}…`); }
     }
@@ -1345,17 +1778,17 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
     }
     return out;
   }
-  async function callGeminiWithFallback(apiKey, promptText) {
+  async function callGeminiWithFallback(apiKey, promptText, mode) {
     let model = (cfg.gmodel || DEF_MODEL).trim().replace(/^models\//i, '');
     const parts = [{ text: promptText }];
-    let r = await callGeminiOnce(apiKey, model, parts);
+    let r = await callGeminiSmart(apiKey, model, parts, mode);
     if (r.status === 404 || r.status === 503 || r.status === 429) {
       if (!cachedModels.length || r.status === 404) await fetchGeminiModels(apiKey, r.status === 404);
       const tried = new Set([model]);
       const alts = [...cachedModels, DEF_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash'].filter(m => m && !tried.has(m));
       for (const alt of alts.slice(0, 2)) {
         tried.add(alt);
-        const r2 = await callGeminiOnce(apiKey, alt, parts);
+        const r2 = await callGeminiSmart(apiKey, alt, parts, mode);
         if (r2.ok) { model = alt; r = r2; break; }
         if (r2.status !== 404 && r2.status !== 503 && r2.status !== 429) { model = alt; r = r2; break; }
       }
@@ -1395,17 +1828,20 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
         say(`đã có đủ đáp án cho ${list.length - skippedImg}/${list.length} câu` + (skippedImg ? ` (${skippedImg} câu ảnh sẽ tự hỏi khi chạy tới)` : ''));
         return;
       }
+      // Câu đúng/sai 4 ý và câu nhập số phải hỏi riêng từng câu (không gộp lô A/B/C/D được)
+      const special = todo.filter(it => it.loai === 'TNDS' || it.loai === 'TNNS');
+      const simple = todo.filter(it => it.loai !== 'TNDS' && it.loai !== 'TNNS');
       const BATCH = 25;
       let solved = 0;
-      for (let i = 0; i < todo.length; i += BATCH) {
-        const chunk = todo.slice(i, i + BATCH);
-        holdUntil = 0; stt(`Gemini giải ${Math.min(i + chunk.length, todo.length)}/${todo.length} câu…`);
+      for (let i = 0; i < simple.length; i += BATCH) {
+        const chunk = simple.slice(i, i + BATCH);
+        holdUntil = 0; stt(`Gemini giải ${Math.min(i + chunk.length, simple.length)}/${todo.length} câu…`);
         const body = chunk.map((it, idx) => {
           const opts = Object.keys(it.opts).map(L => `${L}. ${it.opts[L]}`).join(' | ');
           return `${idx + 1}. ${it.qText}\n${opts}`;
         }).join('\n\n');
         const prompt = `Giải ${chunk.length} câu trắc nghiệm sau. Trả về DUY NHẤT 1 JSON object dạng {"1":"A","2":"C",...} (key là số 1..${chunk.length}, value chỉ là 1 chữ cái in hoa A/B/C/D). Không giải thích.\n\n${body}`;
-        const { r, model } = await callGeminiWithFallback(apiKey, prompt);
+        const { r, model } = await callGeminiWithFallback(apiKey, prompt, 'map');
         if (!r.ok) {
           let detail = '';
           try { detail = JSON.parse(r.text).error.message || ''; } catch (e) {}
@@ -1430,6 +1866,14 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
           const re = /["']?(\d+)["']?\s*[:.\-]\s*["']?\s*([A-F])\b/gi;
           while ((m = re.exec(out)) !== null) map[m[1]] = m[2].toUpperCase();
         }
+        // Schema 'map' trả về {answers:[{n,ans},...]} -> đổi thành {1:'A',2:'B'}
+        if (map && Array.isArray(map.answers)) {
+          const flatMap = {};
+          map.answers.forEach(a => {
+            if (a && a.n != null && a.ans) flatMap[String(a.n)] = String(a.ans).toUpperCase().charAt(0);
+          });
+          map = flatMap;
+        }
         chunk.forEach((it, idx) => {
           const rawA = String(map[String(idx + 1)] || map[idx + 1] || '').toUpperCase();
           const am = rawA.match(/\b([A-F])\b/);
@@ -1441,7 +1885,39 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
             solved++;
           }
         });
-        if (i + BATCH < todo.length) await waitMs(800);
+        if (i + BATCH < simple.length) await waitMs(800);
+      }
+
+      for (let k = 0; k < special.length; k++) {
+        const it = special[k];
+        holdUntil = 0; stt(`Gemini giải ${loaiText(it.loai)} (${k + 1}/${special.length})…`);
+        const fake = { loai: it.loai, qText: it.qText, texts: it.opts || {}, els: {} };
+        Object.keys(it.opts || {}).forEach(L => { fake.els[L] = 1; });
+        const rr = await callGeminiWithFallback(apiKey, promptFor(fake), modeFor(fake));
+        if (!rr.r.ok) {
+          let detail = '';
+          try { detail = JSON.parse(rr.r.text).error.message || ''; } catch (e) {}
+          say(`⚠️ Dừng ở câu ${k + 1}: HTTP ${rr.r.status}` + (detail ? ' · ' + detail.slice(0, 70) : ''));
+          break;
+        }
+        let outS = '';
+        try {
+          const j = JSON.parse(rr.r.text);
+          outS = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts || [])
+            .map(p => p.text || '').join('\n').trim();
+        } catch (e) {}
+        console.log('[Gemini ' + it.loai + ']', rr.model, outS);
+        const parsed = parseAiAnswer(modeFor(fake), outS);
+        if (parsed.err) continue;
+        let correct = '';
+        if (parsed.kind === 'ds') correct = tndsPayload(fake, tndsLetters(fake, parsed.ds) || []);
+        else if (parsed.kind === 'num') correct = ANS_TNNS + parsed.num;
+        if (!correct) continue;
+        const rec = { q: it.qText, correct };
+        aiBank[norm(it.qText)] = rec;
+        aiBank2[norm2(it.qText)] = rec;
+        solved++;
+        await waitMs(600);
       }
       st = { key: null };
       say(`đã giải xong +${solved}/${todo.length} câu` + (skippedImg ? ` (${skippedImg} câu ảnh tự hỏi khi chạy tới)` : '') + ' — bấm Chạy nào!');
@@ -1458,7 +1934,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
   function essayCommon() {
     const tl = document.getElementById('div-tuluan');
     if (!tl || !visible(tl)) return null;
-    const ed = tl.querySelector('[id^="editor-bailam-tuluan"][contenteditable="true"], [contenteditable="true"]');
+    const ed = tl.querySelector('[id^="editor-bailam-tuluan"], textarea, [contenteditable="true"]');
     const qEl = document.querySelector('#divCauHoiDapAnZone [id^="div-noidungcauhoi-"], #divCauHoiDapAnZone .tv-cauhoi');
     if (!ed || !qEl) return null;
     const qImgs = realImgs(qEl);
@@ -1558,81 +2034,73 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
 
     const rec = findRec(snap.q);
     const aiRec = !rec ? findAiRec(snap.q) : null;
-    let letter = rec ? matchLetter(snap.texts, rec.correct) : (aiRec ? matchLetter(snap.texts, aiRec.correct) : null);
-    let guess = false, aiPick = aiRec && letter ? { letter, reason: 'AI cả đề' } : null;
+    let target = rec ? resolveCorrect(snap, rec.correct) : (aiRec ? resolveCorrect(snap, aiRec.correct) : null);
+    let src = target ? (rec ? 'bank' : 'ai-bank') : '';
 
-    if (!letter) {
+    if (!target) {
       const cached = aiCache[key];
       if (cfg.unk === 'ai' && cfg.run) {
-        if (!cached) {
-          stt('đang hỏi Gemini…');
-          triggerGeminiMcq(snap, key, false);
-          return;
-        }
+        if (!cached) { stt('đang hỏi Gemini…'); triggerGeminiMcq(snap, key, false); return; }
         if (cached.status === 'loading') { stt('đang hỏi Gemini…'); return; }
         if (cached.status === 'err') { stt('⚠️ ' + cached.err); return; }
-        if (cached.status === 'done' && snap.els[cached.letter]) {
-          letter = cached.letter; aiPick = cached;
-        }
+        target = targetFromCache(snap, cached);
+        if (!target) { stt('⚠️ Gemini trả lời không khớp câu này'); return; }
+        src = 'ai';
       } else if (cached && cached.status === 'loading') {
-        stt('đang hỏi Gemini…');
-        return;
-      } else if (cached && cached.status === 'done' && snap.els[cached.letter]) {
-        clearOutline(snap);
-        markOption(snap.els[cached.letter], '#9c86f5', 'rgba(156,134,245,.14)');
-        const inp = snap.inputs[cached.letter];
-        if (cached.manual && cfg.sel && (!inp || !inp.checked) && st.selTries === 0) {
-          tap(snap.clickEls[cached.letter] || snap.els[cached.letter]);
-          if (inp && !inp.checked) tap(inp);
-          st.selTries = 1; st.selAt = now();
-        }
-        stt((cfg.sel && cached.manual ? 'Gemini chọn ' : 'Gemini gợi ý: ') + cached.letter + (cached.reason ? ` · ${cached.reason}` : ''));
-        return;
+        stt('đang hỏi Gemini…'); return;
       } else if (cached && cached.status === 'err') {
-        stt('⚠️ ' + cached.err);
-        return;
+        stt('⚠️ ' + cached.err); return;
       } else if (cached && cached.status === 'done') {
-        stt('⚠️ Gemini trả "' + cached.letter + '" không có trong lựa chọn');
-        return;
+        target = targetFromCache(snap, cached);
+        if (target) src = 'ai-manual';
+      }
+      if (!target) {
+        const willGuess = cfg.run && cfg.unk === 'guess';
+        if (!willGuess) {
+          stt((rec || aiRec)
+            ? 'đã nhớ câu nhưng không khớp đáp án (đề đổi chữ?) — tự chọn giúp mình nhé'
+            : 'câu mới · ' + loaiText(snap.loai) + ' — tự làm rồi bấm sang câu tiếp');
+          return;
+        }
+        if (snap.loai === 'TNNS') target = { kind: 'num', val: '1' };
+        else if (snap.loai === 'TNDS') target = { kind: 'ds', on: [] };
+        else target = { kind: 'letter', letter: Object.keys(snap.els)[0] || 'A' };
+        src = 'guess';
       }
     }
 
-    if (!letter) {
-      const willGuess = cfg.run && cfg.unk === 'guess';
-      if (!rec) stt(willGuess ? 'câu mới → đoán A rồi sang câu tiếp' : 'câu mới — tự chọn rồi bấm sang câu tiếp');
-      else stt(willGuess ? 'không khớp đáp án đã nhớ → đoán A' : 'đã nhớ câu nhưng không khớp đáp án (đề đổi chữ?)');
-      if (!willGuess) return;
-      letter = Object.keys(snap.els)[0] || 'A';
-      guess = true;
-    }
+    // Đáp án lấy từ AI thì nhớ luôn cho lần sau
+    if (src === 'ai' || src === 'ai-manual') rememberAi(snap, target);
 
-    if (!cfg.run || (!guess && !cfg.sel)) {
+    const aiSrc = src === 'ai' || src === 'ai-manual';
+    if (!cfg.run || (src !== 'guess' && !cfg.sel)) {
       clearOutline(snap);
-      if (aiPick) markOption(snap.els[letter], '#9c86f5', 'rgba(156,134,245,.14)');
-      else markOption(snap.els[letter], '#10B981', 'rgba(16,185,129,.12)');
-      stt(aiPick ? `Gemini gợi ý: ${letter}` + (aiPick.reason ? ` · ${aiPick.reason}` : '') : `đáp án nhớ: ${letter}`);
+      markTarget(snap, target, aiSrc);
+      stt(describeTarget(snap, target, src) + ' · bật "Tự chọn" để tự điền');
       return;
     }
     if (st.stuck) return;
 
     const t = now();
-    const inp = snap.inputs[letter];
-    const alreadyChecked = !!(inp && inp.checked);
+    if (!st.selAt) st.selAt = t;
 
-    if (!alreadyChecked && st.selTries === 0) {
+    if (!isApplied(snap, target)) {
       if (!gapOk()) return;
       clearOutline(snap);
-      if (aiPick) markOption(snap.els[letter], '#9c86f5', 'rgba(156,134,245,.14)');
-      tap(snap.clickEls[letter] || snap.els[letter]);
-      if (inp && !inp.checked) tap(inp);
-      st.selTries = 1; st.selAt = t; lastAct = t;
-      stt(aiPick ? `Gemini chọn ${letter}` + (aiPick.reason ? ` · ${aiPick.reason}` : '') : (guess ? `đoán ${letter}` : `đã chọn ${letter}`));
+      markTarget(snap, target, aiSrc);
+      applyTarget(snap, target);
+      st.selTries = (st.selTries || 0) + 1;
+      st.selAt = t; lastAct = t;
+      stt(describeTarget(snap, target, src) + ' · đang điền…');
+      if (st.selTries > 15) { st.stuck = true; stt('⚠️ không điền được đáp án (trang chặn?) — bấm tay giúp mình'); }
       return;
     }
 
-    // Chờ framework của VietSchool ghi nhận lựa chọn (hoặc radio đã checked) rồi mới sang câu tiếp
-    const settled = alreadyChecked || (st.selTries > 0 && t - st.selAt >= Math.max(350, cfg.delay));
-    if (settled) goNext(t);
+    // Chờ framework ghi nhận rồi mới sang câu tiếp
+    if (t - st.selAt >= Math.max(350, cfg.delay)) {
+      if (src === 'guess') stt(describeTarget(snap, target, src));
+      goNext(t);
+    }
   }
 
   function stepEssay(es) {
@@ -1646,7 +2114,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
       if (cfg.unk === 'ai' && cfg.run) {
         if (!cached) {
           stt('đang hỏi Gemini câu tự luận…');
-          askGemini(key, `Trả lời ngắn gọn, đúng trọng tâm bằng tiếng Việt cho câu tự luận sau:\n\n${es.qText}`, es.qImgUrls || [], false, false);
+          askGemini(key, `Trả lời ngắn gọn, đúng trọng tâm bằng tiếng Việt cho câu tự luận sau:\n\n${es.qText}`, es.qImgUrls || [], 'text', false);
           return;
         }
         if (cached.status === 'loading') { stt('đang hỏi Gemini câu tự luận…'); return; }
@@ -1669,9 +2137,7 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
     const t = now();
     if (!st.fills) {
       if (!manualAi && !gapOk()) return;
-      es.ed.style.outline = '';
-      es.ed.textContent = text;
-      es.ed.dispatchEvent(new Event('input', { bubbles: true }));
+      setEssay(es, text);
       st.fills = 1; st.selAt = t; lastAct = t;
       stt(fromAi ? 'Gemini đã điền tự luận' : 'đã điền đáp án tự luận');
       return;
@@ -1711,5 +2177,5 @@ select.vs11-inp{-webkit-appearance:none;appearance:none;padding-right:34px;
   }
   loop();
 
-  console.log('✅ VietSchool Helper v1.2 (có Gemini AI giải cả đề) sẵn sàng.');
+  console.log('✅ VietSchool Helper v1.4 (ép responseSchema + đúng/sai 4 ý + nhập số) sẵn sàng.');
 })();
